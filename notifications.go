@@ -16,9 +16,11 @@ func (m *Monitor) postSlack(msg slackMsg) error {
 	}
 	body, _ := json.Marshal(msg)
 	resp, err := http.Post(m.cfg.SlackWebhookURL, "application/json", bytes.NewReader(body))
+
 	if err != nil {
 		return fmt.Errorf("slack: %w", err)
 	}
+
 	defer resp.Body.Close()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return fmt.Errorf("slack bad status: %s", resp.Status)
@@ -29,15 +31,17 @@ func (m *Monitor) postSlack(msg slackMsg) error {
 // postTelegram sends a message to Telegram bot API
 func (m *Monitor) postTelegram(text string) error {
 	if m.cfg.TgBotToken == "" || m.cfg.TgChatID == "" {
-		return nil // Telegram disabled
+		return nil 
 	}
 	endpoint := fmt.Sprintf("https://api.telegram.org/bot%s/sendMessage", m.cfg.TgBotToken)
+
 	payload := map[string]any{
 		"chat_id":                  m.cfg.TgChatID,
 		"text":                     text,
-		"parse_mode":               "HTML", // simple & safe formatting
+		"parse_mode":               "HTML", 
 		"disable_web_page_preview": true,
 	}
+
 	body, _ := json.Marshal(payload)
 	resp, err := http.Post(endpoint, "application/json", bytes.NewReader(body))
 	if err != nil {
@@ -52,10 +56,10 @@ func (m *Monitor) postTelegram(text string) error {
 
 // sendStartupMessage sends initial notification when monitor starts
 func (m *Monitor) sendStartupMessage() error {
-	// Get enabled monitoring info
+
 	var monitorInfo strings.Builder
 	monitorInfo.WriteString("🚀 Moonwell Monitor Started\n\n")
-	monitorInfo.WriteString(fmt.Sprintf("⚙️ Configuration:\n"))
+	monitorInfo.WriteString("⚙️ Configuration:\n")
 	monitorInfo.WriteString(fmt.Sprintf("• Check interval: %s\n", m.cfg.CheckInterval))
 	monitorInfo.WriteString(fmt.Sprintf("• Staleness threshold: %s\n", m.cfg.StalenessThreshold))
 	monitorInfo.WriteString(fmt.Sprintf("• Alert cooldown: %s\n\n", m.cfg.AlertCooldown))
@@ -65,7 +69,7 @@ func (m *Monitor) sendStartupMessage() error {
 	if len(m.blocksDB) > 0 {
 		monitorInfo.WriteString("\n🔗 Block monitoring:")
 		for chain := range m.blocksDB {
-			monitorInfo.WriteString(fmt.Sprintf("\n  • %s", strings.Title(chain)))
+			monitorInfo.WriteString(fmt.Sprintf("\n  • %s", title(chain)))
 		}
 	}
 	
@@ -73,14 +77,14 @@ func (m *Monitor) sendStartupMessage() error {
 		monitorInfo.WriteString("\n\n💰 Asset monitoring:")
 		for chain := range m.assetsDB {
 			if tokenTable, ok := chainTokenTable[chain]; ok {
-				monitorInfo.WriteString(fmt.Sprintf("\n  • %s → %s", strings.Title(chain), tokenTable))
+				monitorInfo.WriteString(fmt.Sprintf("\n  • %s → %s", title(chain), tokenTable))
 			}
 		}
 	}
 	
 	monitorInfo.WriteString("\n\n✅ Ready to monitor for staleness alerts!")
 
-	// Send to Slack if configured
+
 	if err := m.postSlack(slackMsg{
 		Text:      "🚀 Moonwell Monitor Started",
 		Username:  "Indexer Monitor",
@@ -102,7 +106,7 @@ func (m *Monitor) sendStartupMessage() error {
 	return nil
 }
 
-// sendStale sends staleness alert notifications
+// sendStale sends staleness alert notifications  
 func (m *Monitor) sendStale(staleBlocks []BlockRow, staleAssets []AssetRow) error {
 	var atts []slackAttachment
 
@@ -110,17 +114,24 @@ func (m *Monitor) sendStale(staleBlocks []BlockRow, staleAssets []AssetRow) erro
 		fields := make([]slackField, 0, len(staleBlocks))
 		for _, b := range staleBlocks {
 			age := time.Since(b.BlockTimeUTC)
+			
+			// Get proper chain name from chain_id
+			chainName, ok := chainIdToName[b.ChainID]
+			if !ok {
+				chainName = fmt.Sprintf("Chain ID %d", b.ChainID)
+			}
+			
 			fields = append(fields, slackField{
-				Title: fmt.Sprintf("Blocks • chain_id=%d", b.ChainID),
-				Value: fmt.Sprintf("Latest #%d\nLast seen: %s ago\nTime: %s UTC",
-					b.Number, fmtDuration(age), b.BlockTimeUTC.Format("2006-01-02 15:04:05")),
-				Short: true,
+				Title: fmt.Sprintf("🚨 %s Block Stream STALE", chainName),
+				Value: fmt.Sprintf("**STALENESS DETECTED**\nChain: %s (%s)\nLatest Block: #%d\nAge: %s (exceeds %s threshold)\nLast Block Time: %s UTC\nStatus: CRITICAL - No new blocks produced",
+					chainName, b.ChainName, b.Number, fmtDuration(age), fmtDuration(b.ThresholdExceeded), b.BlockTimeUTC.Format("2006-01-02 15:04:05")),
+				Short: false,
 			})
 		}
 		atts = append(atts, slackAttachment{
-			Color:  "danger",
-			Title:  "Block stream stale",
-			Text:   fmt.Sprintf("Exceeded threshold (%s).", m.cfg.StalenessThreshold),
+			Color:  "danger", 
+			Title:  "🚨 CRITICAL: Block Production Stopped",
+			Text:   "One or more chains have stopped producing blocks beyond their maximum expected interval.",
 			Fields: fields,
 		})
 	}
@@ -129,25 +140,28 @@ func (m *Monitor) sendStale(staleBlocks []BlockRow, staleAssets []AssetRow) erro
 		fields := make([]slackField, 0, len(staleAssets))
 		for _, a := range staleAssets {
 			age := time.Since(a.BlockTimeUTC)
+			
+			// Get proper chain name  
+			chainName := title(a.Chain)
+			
 			fields = append(fields, slackField{
-				Title: fmt.Sprintf("Assets • %s", a.Chain),
-				Value: fmt.Sprintf("%s (addr %s)\nBlock #%d\nLast update: %s ago\nTime: %s UTC",
-					a.TokenTable, shortAddr(a.TokenAddr), a.BlockNumber, fmtDuration(age),
-					a.BlockTimeUTC.Format("2006-01-02 15:04:05")),
-				Short: true,
+				Title: fmt.Sprintf("💰 %s Asset Data STALE", chainName),
+				Value: fmt.Sprintf("**INDEXER STALENESS DETECTED**\nChain: %s\nAsset Table: %s\nToken Address: %s\nLatest Block: #%d\nAge: %s (exceeds %s threshold)\nLast Update: %s UTC\nStatus: CRITICAL - Asset indexing stopped",
+					chainName, a.TokenTable, shortAddr(a.TokenAddr), a.BlockNumber, fmtDuration(age), fmtDuration(a.ThresholdExceeded), a.BlockTimeUTC.Format("2006-01-02 15:04:05")),
+				Short: false,
 			})
 		}
 		atts = append(atts, slackAttachment{
 			Color:  "danger",
-			Title:  "Asset tables stale",
-			Text:   fmt.Sprintf("Exceeded threshold (%s).", m.cfg.StalenessThreshold),
+			Title:  "💰 CRITICAL: Asset Indexing Stopped", 
+			Text:   "One or more asset indexers have stopped updating beyond their maximum expected interval.",
 			Fields: fields,
 		})
 	}
 
-	title := ":rotating_light: INDEXER STALENESS ALERT"
+	alertTitle := ":rotating_light: INDEXER STALENESS ALERT"
 	if err := m.postSlack(slackMsg{
-		Text:        title,
+		Text:        alertTitle,
 		Username:    "Indexer Monitor",
 		IconEmoji:   ":rotating_light:",
 		Attachments: atts,
@@ -155,23 +169,41 @@ func (m *Monitor) sendStale(staleBlocks []BlockRow, staleAssets []AssetRow) erro
 		return err
 	}
 
-	// Telegram summary (HTML)
+	// Detailed Telegram notification (HTML)
 	var tb strings.Builder
-	tb.WriteString("<b>\u26A0\uFE0F INDEXER STALENESS</b>\n")
+	tb.WriteString("<b>🚨 CRITICAL STALENESS ALERT 🚨</b>\n\n")
+	
 	if len(staleBlocks) > 0 {
-		tb.WriteString("\n<b>Blocks</b>\n")
+		tb.WriteString("<b>⛓️ BLOCK PRODUCTION STOPPED</b>\n")
 		for _, b := range staleBlocks {
-			tb.WriteString(fmt.Sprintf("chain_id=%d • #%d • %s ago\n",
-				b.ChainID, b.Number, fmtDuration(time.Since(b.BlockTimeUTC))))
+			chainName, ok := chainIdToName[b.ChainID]
+			if !ok {
+				chainName = fmt.Sprintf("Chain %d", b.ChainID)
+			}
+			age := time.Since(b.BlockTimeUTC)
+			tb.WriteString(fmt.Sprintf("📍 <b>%s</b> (%s)\n", chainName, b.ChainName))
+			tb.WriteString(fmt.Sprintf("   Latest Block: #%d\n", b.Number))
+			tb.WriteString(fmt.Sprintf("   Age: <code>%s</code> (exceeds %s threshold)\n", fmtDuration(age), fmtDuration(b.ThresholdExceeded)))
+			tb.WriteString(fmt.Sprintf("   Last Block: %s UTC\n", b.BlockTimeUTC.Format("15:04:05 Jan 2")))
+			tb.WriteString("   Status: <b>CRITICAL</b> - No new blocks\n\n")
 		}
 	}
+	
 	if len(staleAssets) > 0 {
-		tb.WriteString("\n<b>Assets</b>\n")
+		tb.WriteString("<b>⛓️ ASSET INDEXING STOPPED</b>\n")
 		for _, a := range staleAssets {
-			tb.WriteString(fmt.Sprintf("%s @ %s • #%d • %s ago\n",
-				a.TokenTable, a.Chain, a.BlockNumber, fmtDuration(time.Since(a.BlockTimeUTC))))
+			chainName := title(a.Chain)
+			age := time.Since(a.BlockTimeUTC)
+			tb.WriteString(fmt.Sprintf("📍 <b>%s Asset Data</b>\n", chainName))
+			tb.WriteString(fmt.Sprintf("   Table: <code>%s</code>\n", a.TokenTable))
+			tb.WriteString(fmt.Sprintf("   Latest Block: #%d\n", a.BlockNumber))
+			tb.WriteString(fmt.Sprintf("   Age: <code>%s</code> (exceeds %s threshold)\n", fmtDuration(age), fmtDuration(a.ThresholdExceeded)))
+			tb.WriteString(fmt.Sprintf("   Last Update: %s UTC\n", a.BlockTimeUTC.Format("15:04:05 Jan 2")))
+			tb.WriteString("   Status: <b>CRITICAL</b> - Indexer stopped\n\n")
 		}
 	}
+	
+	tb.WriteString("⚠️ <b>ACTION REQUIRED:</b> Check indexer processes immediately!")
 	return m.postTelegram(tb.String())
 }
 
@@ -185,16 +217,23 @@ func (m *Monitor) sendRecovery(recBlocks []BlockRow, recAssets []AssetRow) error
 		fields := make([]slackField, 0, len(recBlocks))
 		for _, b := range recBlocks {
 			age := time.Since(b.BlockTimeUTC)
+			
+			chainName, ok := chainIdToName[b.ChainID]
+			if !ok {
+				chainName = fmt.Sprintf("Chain ID %d", b.ChainID)
+			}
+			
 			fields = append(fields, slackField{
-				Title: fmt.Sprintf("Blocks • chain_id=%d", b.ChainID),
-				Value: fmt.Sprintf("Latest #%d • age %s • %s UTC",
-					b.Number, fmtDuration(age), b.BlockTimeUTC.Format("2006-01-02 15:04:05")),
-				Short: true,
+				Title: fmt.Sprintf("✅ %s Block Stream RECOVERED", chainName),
+				Value: fmt.Sprintf("**RECOVERY CONFIRMED**\nChain: %s (%s)\nLatest Block: #%d\nCurrent Age: %s (within %s threshold)\nRecovery Time: %s UTC\nStatus: HEALTHY - Block production resumed",
+					chainName, b.ChainName, b.Number, fmtDuration(age), fmtDuration(b.ThresholdExceeded), b.BlockTimeUTC.Format("2006-01-02 15:04:05")),
+				Short: false,
 			})
 		}
 		atts = append(atts, slackAttachment{
 			Color:  "good",
-			Title:  "Block stream recovered",
+			Title:  "✅ Block Production Resumed",
+			Text:   "Block streams have recovered and are producing blocks normally.",
 			Fields: fields,
 		})
 	}
@@ -202,17 +241,19 @@ func (m *Monitor) sendRecovery(recBlocks []BlockRow, recAssets []AssetRow) error
 		fields := make([]slackField, 0, len(recAssets))
 		for _, a := range recAssets {
 			age := time.Since(a.BlockTimeUTC)
+			chainName := title(a.Chain)
+			
 			fields = append(fields, slackField{
-				Title: fmt.Sprintf("Assets • %s", a.Chain),
-				Value: fmt.Sprintf("%s • #%d • age %s • %s UTC",
-					a.TokenTable, a.BlockNumber, fmtDuration(age),
-					a.BlockTimeUTC.Format("2006-01-02 15:04:05")),
-				Short: true,
+				Title: fmt.Sprintf("✅ %s Asset Indexing RECOVERED", chainName),
+				Value: fmt.Sprintf("**INDEXER RECOVERY CONFIRMED**\nChain: %s\nAsset Table: %s\nLatest Block: #%d\nCurrent Age: %s (within %s threshold)\nRecovery Time: %s UTC\nStatus: HEALTHY - Indexing resumed",
+					chainName, a.TokenTable, a.BlockNumber, fmtDuration(age), fmtDuration(a.ThresholdExceeded), a.BlockTimeUTC.Format("2006-01-02 15:04:05")),
+				Short: false,
 			})
 		}
 		atts = append(atts, slackAttachment{
 			Color:  "good",
-			Title:  "Asset tables recovered",
+			Title:  "✅ Asset Indexing Resumed",
+			Text:   "Asset indexers have recovered and are processing data normally.",
 			Fields: fields,
 		})
 	}
@@ -227,20 +268,38 @@ func (m *Monitor) sendRecovery(recBlocks []BlockRow, recAssets []AssetRow) error
 	}
 
 	var tb strings.Builder
-	tb.WriteString("<b>\u2705 INDEXER RECOVERY</b>\n")
+	tb.WriteString("<b>✅ RECOVERY COMPLETE ✅</b>\n\n")
+	
 	if len(recBlocks) > 0 {
-		tb.WriteString("\n<b>Blocks</b>\n")
+		tb.WriteString("<b>⛓️ BLOCK PRODUCTION RESUMED</b>\n")
 		for _, b := range recBlocks {
-			tb.WriteString(fmt.Sprintf("chain_id=%d • #%d • age %s\n",
-				b.ChainID, b.Number, fmtDuration(time.Since(b.BlockTimeUTC))))
+			chainName, ok := chainIdToName[b.ChainID]
+			if !ok {
+				chainName = fmt.Sprintf("Chain %d", b.ChainID)
+			}
+			age := time.Since(b.BlockTimeUTC)
+			tb.WriteString(fmt.Sprintf("📍 <b>%s</b> (%s)\n", chainName, b.ChainName))
+			tb.WriteString(fmt.Sprintf("   Latest Block: #%d\n", b.Number))
+			tb.WriteString(fmt.Sprintf("   Age: <code>%s</code> (within %s threshold)\n", fmtDuration(age), fmtDuration(b.ThresholdExceeded)))
+			tb.WriteString(fmt.Sprintf("   Recovery: %s UTC\n", b.BlockTimeUTC.Format("15:04:05 Jan 2")))
+			tb.WriteString("   Status: <b>HEALTHY</b> ✅\n\n")
 		}
 	}
+	
 	if len(recAssets) > 0 {
-		tb.WriteString("\n<b>Assets</b>\n")
+		tb.WriteString("<b>⛓️ ASSET INDEXING RESUMED</b>\n")
 		for _, a := range recAssets {
-			tb.WriteString(fmt.Sprintf("%s @ %s • #%d • age %s\n",
-				a.TokenTable, a.Chain, a.BlockNumber, fmtDuration(time.Since(a.BlockTimeUTC))))
+			chainName := title(a.Chain)
+			age := time.Since(a.BlockTimeUTC)
+			tb.WriteString(fmt.Sprintf("📍 <b>%s Asset Data</b>\n", chainName))
+			tb.WriteString(fmt.Sprintf("   Table: <code>%s</code>\n", a.TokenTable))
+			tb.WriteString(fmt.Sprintf("   Latest Block: #%d\n", a.BlockNumber))
+			tb.WriteString(fmt.Sprintf("   Age: <code>%s</code> (within %s threshold)\n", fmtDuration(age), fmtDuration(a.ThresholdExceeded)))
+			tb.WriteString(fmt.Sprintf("   Recovery: %s UTC\n", a.BlockTimeUTC.Format("15:04:05 Jan 2")))
+			tb.WriteString("   Status: <b>HEALTHY</b> ✅\n\n")
 		}
 	}
+	
+	tb.WriteString("🎉 <b>All systems operational!</b> Monitoring continues...")
 	return m.postTelegram(tb.String())
 }

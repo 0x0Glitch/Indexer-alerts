@@ -3,17 +3,20 @@ package main
 import "time"
 
 type BlockRow struct {
-	ChainID      int64
-	Number       int64
-	BlockTimeUTC time.Time
+	ChainID           int64
+	Number            int64
+	BlockTimeUTC      time.Time
+	ChainName         string        // For detailed alerts
+	ThresholdExceeded time.Duration // For detailed alerts
 }
 
 type AssetRow struct {
-	Chain        string
-	TokenTable   string
-	TokenAddr    string
-	BlockNumber  int64
-	BlockTimeUTC time.Time
+	Chain             string
+	TokenTable        string
+	TokenAddr         string
+	BlockNumber       int64
+	BlockTimeUTC      time.Time
+	ThresholdExceeded time.Duration // For detailed alerts
 }
 
 // Slack payload structures

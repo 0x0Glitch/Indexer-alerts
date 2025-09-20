@@ -23,6 +23,7 @@ type Monitor struct {
 	consecStale map[string]int
 }
 
+
 func main() {
 	cfg := loadConfig()
 	m, err := NewMonitor(cfg)
@@ -57,6 +58,7 @@ func main() {
 	log.Println("stopped gracefully")
 }
 
+
 func NewMonitor(cfg Config) (*Monitor, error) {
 	m := &Monitor{
 		cfg:         cfg,
@@ -70,10 +72,18 @@ func NewMonitor(cfg Config) (*Monitor, error) {
 	for chain, dsn := range cfg.BlockDBURLs {
 		db, err := sql.Open("postgres", dsn)
 		if err != nil {
+			// Close all previously opened connections before returning
+			for _, openDB := range m.blocksDB {
+				openDB.Close()
+			}
 			return nil, fmt.Errorf("block db %s open: %w", chain, err)
 		}
 		if err := db.Ping(); err != nil {
 			db.Close()
+			// Close all previously opened connections before returning
+			for _, openDB := range m.blocksDB {
+				openDB.Close()
+			}
 			return nil, fmt.Errorf("block db %s ping: %w", chain, err)
 		}
 		db.SetMaxOpenConns(5)
@@ -86,10 +96,24 @@ func NewMonitor(cfg Config) (*Monitor, error) {
 	for chain, dsn := range cfg.AssetDBURLs {
 		db, err := sql.Open("postgres", dsn)
 		if err != nil {
+			// Close all previously opened connections before returning
+			for _, openDB := range m.blocksDB {
+				openDB.Close()
+			}
+			for _, openDB := range m.assetsDB {
+				openDB.Close()
+			}
 			return nil, fmt.Errorf("asset db %s open: %w", chain, err)
 		}
 		if err := db.Ping(); err != nil {
 			db.Close()
+			// Close all previously opened connections before returning
+			for _, openDB := range m.blocksDB {
+				openDB.Close()
+			}
+			for _, openDB := range m.assetsDB {
+				openDB.Close()
+			}
 			return nil, fmt.Errorf("asset db %s ping: %w", chain, err)
 		}
 		db.SetMaxOpenConns(5)
@@ -100,6 +124,7 @@ func NewMonitor(cfg Config) (*Monitor, error) {
 	return m, nil
 }
 
+
 func (m *Monitor) Close() {
 	for _, db := range m.blocksDB {
 		_ = db.Close()
@@ -108,6 +133,7 @@ func (m *Monitor) Close() {
 		_ = db.Close()
 	}
 }
+
 
 func (m *Monitor) Run(ctx context.Context) error {
 	// initial on start
@@ -130,6 +156,7 @@ func (m *Monitor) Run(ctx context.Context) error {
 	}
 }
 
+
 func (m *Monitor) oneSweep() error {
 	// Gather stale & recovered for blocks and assets
 	var (
@@ -147,18 +174,30 @@ func (m *Monitor) oneSweep() error {
 			continue
 		}
 		key := "block:" + chain
-		nowStale := time.Since(row.BlockTimeUTC) > m.cfg.StalenessThreshold
+		
+		// Use chain-specific staleness threshold
+		threshold, ok := chainStalenessThreshold[chain]
+		if !ok {
+			threshold = m.cfg.StalenessThreshold // fallback to global
+		}
+		nowStale := time.Since(row.BlockTimeUTC) > threshold
 
 		m.stateMu.Lock()
 		wasStale := m.consecStale[key] > 0
 		if nowStale {
 			m.consecStale[key]++
 			if m.shouldFireLocked(key) {
+				// Add chain info for detailed alerts
+				row.ChainName = chain
+				row.ThresholdExceeded = threshold
 				staleBlocks = append(staleBlocks, *row)
 				m.lastAlert[key] = time.Now()
 			}
 		} else {
 			if wasStale {
+				// Add chain info for recovery alerts
+				row.ChainName = chain
+				row.ThresholdExceeded = threshold
 				recoveredBlocks = append(recoveredBlocks, *row)
 			}
 			m.consecStale[key] = 0
@@ -178,18 +217,28 @@ func (m *Monitor) oneSweep() error {
 			continue
 		}
 		key := "asset:" + chain
-		nowStale := time.Since(row.BlockTimeUTC) > m.cfg.StalenessThreshold
+		
+		// Use chain-specific staleness threshold
+		threshold, ok := chainStalenessThreshold[chain]
+		if !ok {
+			threshold = m.cfg.StalenessThreshold // fallback to global
+		}
+		nowStale := time.Since(row.BlockTimeUTC) > threshold
 
 		m.stateMu.Lock()
 		wasStale := m.consecStale[key] > 0
 		if nowStale {
 			m.consecStale[key]++
 			if m.shouldFireLocked(key) {
+				// Add threshold info for detailed alerts
+				row.ThresholdExceeded = threshold
 				staleAssets = append(staleAssets, *row)
 				m.lastAlert[key] = time.Now()
 			}
 		} else {
 			if wasStale {
+				// Add chain name for recovery alerts
+				row.ThresholdExceeded = threshold
 				recoveredAssets = append(recoveredAssets, *row)
 			}
 			m.consecStale[key] = 0

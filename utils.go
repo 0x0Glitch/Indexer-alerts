@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"strings"
 	"time"
 )
 
@@ -22,4 +23,15 @@ func shortAddr(a string) string {
 		return a
 	}
 	return a[:6] + "…" + a[len(a)-4:]
+}
+
+// title capitalizes the first letter of each word (replacement for deprecated strings.Title)
+func title(s string) string {
+	words := strings.Fields(s)
+	for i, word := range words {
+		if len(word) > 0 {
+			words[i] = strings.ToUpper(string(word[0])) + strings.ToLower(word[1:])
+		}
+	}
+	return strings.Join(words, " ")
 }
